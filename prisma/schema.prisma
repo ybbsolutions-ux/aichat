@@ -1,0 +1,283 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id                String         @id @default(cuid())
+  email             String         @unique
+  password          String?
+  name              String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  facebookId        String?        @unique
+  googleId          String?        @unique
+  preferredLanguage String         @default("en")
+  role              Role           @default(USER)
+  isBlocked         Boolean        @default(false)
+  lastLoginAt       DateTime?
+  lastSeenAt        DateTime?
+  conversations     Conversation[]
+  subscriptions     Subscription[]
+  adminActions      UsageLog[]     @relation("AdminActions")
+  usageLogs         UsageLog[]     @relation("UserUsageLogs")
+
+  files File[]
+
+  @@index([role])
+  @@index([isBlocked])
+  @@index([createdAt])
+}
+
+model Conversation {
+  id               String  @id @default(cuid())
+  userId           String?
+  title            String?
+  freeMessagesUsed Int     @default(0)
+
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  messages  Message[]
+  usageLogs UsageLog[]
+
+  files           File[]
+  magicLinkTokens MagicLinkToken[]
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+model MagicLinkToken {
+  id        String    @id @default(cuid())
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  // which conversation should be attached / resumed after login
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  // optional tracking (nice for security / debugging)
+  ip        String?
+  userAgent String?
+
+  @@index([email, createdAt])
+  @@index([conversationId, createdAt])
+  @@index([expiresAt])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  role           String
+  content        String
+  provider       String
+  model          String
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+
+  attachments File[]
+
+  @@index([conversationId, createdAt])
+  @@index([provider, model, createdAt])
+}
+
+model Subscription {
+  id     String             @id @default(cuid())
+  userId String
+  plan   Plan
+  status SubscriptionStatus
+
+  provider BillingProvider  @default(STRIPE)
+
+  providerCustomerId     String?
+  providerSubscriptionId String?
+  providerPlanId         String?
+  providerMeta           Json?
+
+  stripeCustomerId     String?
+  stripeSubscriptionId String? @unique
+
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  trialEnd           DateTime?
+  cancelAtPeriodEnd  Boolean   @default(false)
+
+  // ✅ NEW: for upgrade/downgrade scheduling UX
+  pendingPlan        Plan?
+  pendingPlanStartAt DateTime?
+  stripeScheduleId   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id])
+
+  usageLogs UsageLog[] @relation("SubscriptionUsageLogs")
+
+  @@index([userId, status])
+  @@index([status, plan])
+  @@index([provider, status])
+  @@index([provider, providerSubscriptionId])
+  @@index([currentPeriodEnd])
+}
+
+
+model StripeEvent {
+  id         String   @id @default(cuid())
+  eventId    String   @unique
+  type       String
+  payload    Json
+  receivedAt DateTime @default(now())
+}
+
+model BillingEvent {
+  id         String          @id @default(cuid())
+  provider   BillingProvider
+  eventId    String
+  type       String
+  payload    Json
+  receivedAt DateTime        @default(now())
+
+  @@unique([provider, eventId])
+  @@index([provider, receivedAt])
+  @@index([type, receivedAt])
+}
+
+model BillingPlanMap {
+  id               String          @id @default(cuid())
+  provider         BillingProvider
+  appPlan          Plan
+  providerPlanId   String
+  providerProductId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([provider, appPlan], name: "provider_appPlan")
+  @@index([provider, providerPlanId])
+}
+
+
+model ProviderConfig {
+  id          String   @id @default(cuid())
+  provider    Provider
+  modelId     String
+  displayName String
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([provider, modelId])
+  @@index([enabled])
+  @@index([provider, enabled])
+}
+
+model UsageLog {
+  id                 String              @id @default(cuid())
+  userId             String?
+  adminId            String?
+  eventType          UsageEventType
+  provider           String?
+  model              String?
+  conversationId     String?
+  affectedEntityType AffectedEntityType?
+  affectedEntityId   String?
+  ip                 String?
+  userAgent          String?
+  metadata           Json?
+  createdAt          DateTime            @default(now())
+  admin              User?               @relation("AdminActions", fields: [adminId], references: [id])
+  conversation       Conversation?       @relation(fields: [conversationId], references: [id])
+  user               User?               @relation("UserUsageLogs", fields: [userId], references: [id])
+  subscriptionId     String?
+  subscription       Subscription?       @relation("SubscriptionUsageLogs", fields: [subscriptionId], references: [id])
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([adminId, createdAt])
+  @@index([eventType, createdAt])
+  @@index([provider, model, createdAt])
+  @@index([subscriptionId, createdAt])
+}
+
+model File {
+  id String @id @default(cuid())
+
+  userId         String
+  conversationId String?
+  messageId      String?
+
+  filename   String
+  mimeType   String
+  sizeBytes  Int
+  storageKey String // S3 key
+
+  createdAt DateTime @default(now())
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  message      Message?      @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([conversationId])
+  @@index([messageId])
+  @@index([createdAt])
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum Provider {
+  OPENAI
+  CLAUDE
+  GEMINI
+  DEEPSEEK
+  GROK
+}
+
+enum Plan {
+  MONTHLY
+  QUARTERLY
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  UNPAID
+}
+
+enum UsageEventType {
+  CHAT_MESSAGE_SENT
+  FILE_UPLOADED
+  SUBSCRIPTION_CREATED
+  SUBSCRIPTION_CANCELED
+  LOGIN
+  ADMIN_ROLE_CHANGED
+  ADMIN_USER_BLOCKED
+  ADMIN_USER_UNBLOCKED
+  MODEL_ENABLED
+  MODEL_DISABLED
+}
+
+enum AffectedEntityType {
+  USER
+  SUBSCRIPTION
+  PROVIDER_CONFIG
+}
+
+enum BillingProvider {
+  STRIPE
+  PAYPAL
+}
